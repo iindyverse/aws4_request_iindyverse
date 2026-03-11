@@ -5,7 +5,9 @@ import gleam/http/request.{type Request, Request}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
+import gleam/uri
 
 type DateTime =
   #(#(Int, Int, Int), #(Int, Int, Int))
@@ -121,22 +123,26 @@ pub fn sign_bits(
     |> list.map(fn(h) { h.0 })
     |> string.join(";")
 
-  let path = case request.path {
-    "" -> "/"
-    path -> path
-  }
+  let canonical_uri =
+    get_canonical_path(request.path)
+    |> uri_encode()
+
+  let canonical_query =
+    request.query
+    |> option.unwrap("")
+    |> encode_query_string()
 
   let canonical_request =
     string.concat([
       method,
       "\n",
-      path,
+      canonical_uri,
       "\n",
-      option.unwrap(request.query, ""),
+      canonical_query,
       "\n",
       {
         headers
-        |> list.map(fn(h) { h.0 <> ":" <> h.1 })
+        |> list.map(fn(h) { h.0 <> ":" <> string.trim(h.1) })
         |> string.join("\n")
       },
       "\n",
@@ -197,6 +203,41 @@ pub fn sign_bits(
   let headers = [#("authorization", authorization), ..headers]
 
   Request(..request, headers: headers)
+}
+
+fn get_canonical_path(path: String) -> String {
+  case path {
+    "" -> "/"
+    _ -> {
+      path
+    }
+  }
+}
+
+/// URI encodes the path while preserving path separators
+fn uri_encode(path: String) -> String {
+  path
+  |> string.split(on: "/")
+  |> list.map(uri.percent_encode)
+  |> string.join(with: "/")
+}
+
+/// AWS SigV4 requires query params to be sorted and URI encoded
+fn encode_query_string(query: String) -> String {
+  case query {
+    "" -> ""
+    _ -> {
+      query
+      |> uri.parse_query()
+      |> result.unwrap([])
+      |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
+      |> list.map(fn(pair) {
+        let #(k, v) = pair
+        uri.percent_encode(k) <> "=" <> uri.percent_encode(v)
+      })
+      |> string.join("&")
+    }
+  }
 }
 
 @external(javascript, "./now_ffi.mjs", "now")
